@@ -1,0 +1,14 @@
+[Unit]
+Description=Summer project explorer
+After=network.target
+
+[Service]
+WorkingDirectory=%h/clean-your-rag
+ExecStart=%h/clean-your-rag/.venv/bin/python app.py
+Environment=OPENBLAS_NUM_THREADS=1
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

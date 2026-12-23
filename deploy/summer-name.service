@@ -1,0 +1,13 @@
+[Unit]
+Description=Announce a .local mDNS hostname for Summer RAG
+StartLimitIntervalSec=0
+
+[Service]
+# Replace summer.local and <YOUR_IP> before enabling.
+ExecStart=/usr/bin/python3 %h/clean-your-rag/deploy/announce.py summer.local <YOUR_IP>
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

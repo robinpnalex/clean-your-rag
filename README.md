@@ -1,0 +1,46 @@
+# clean-your-rag
+
+Local search, auto-generated wikis, and cited Q&A across all Git repositories on a workstation or shared server. Three Python dependencies (`Flask`, `waitress`, `numpy`), SQLite FTS5, NumPy embeddings, vanilla JS, and [Ollama](https://ollama.com). No Docker, no vector database, no cloud APIs.
+
+![Preview](preview.png)
+
+## Quickstart
+
+Requires **Linux or macOS** (WSL on Windows), **Python 3.11+**, `git`, [Ollama](https://ollama.com), and optionally `pdftotext`.
+
+```bash
+git clone https://github.com/robinpnalex/clean-your-rag
+cd clean-your-rag
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp summer.example.toml summer.toml
+```
+
+Edit `roots` in `summer.toml` to point at your repository folders, pull the models, index, and run:
+
+```bash
+ollama pull qwen3-embedding:0.6b
+ollama pull gemma4:e4b
+
+.venv/bin/python refresh.py
+.venv/bin/python library.py
+.venv/bin/python wiki.py        # optional: pre-generate project wikis
+.venv/bin/python app.py
+```
+
+Open `http://127.0.0.1:8765`.
+
+## Configuration
+
+Machine- and team-specific settings live in `summer.toml` (gitignored; see [summer.example.toml](summer.example.toml)): scan roots, branding, Ollama endpoints/models, optional NVIDIA VRAM gating (`gpu_index`), host allowlist, and ownership/domain rules.
+
+Only files committed at `HEAD` are indexed. Common secret/email patterns are redacted on a best-effort basis, and sensitive filenames (`.env`, `*secret*`, `*private_key*`, etc.) are skipped.
+
+## Deploy & Test
+
+- **Shared server:** Example `systemd` user units, Apache proxy config, and Avahi `.local` announcer are in `deploy/`. There is no built-in login; expose only on `127.0.0.1` or a private LAN/VPN.
+- **Tests (offline, no Ollama needed):** `.venv/bin/python -m unittest -v test_explorer`
+- **Manual ownership override:** `.venv/bin/python classify.py PROJECT_ID original`
+
+## License
+
+[MIT](LICENSE)

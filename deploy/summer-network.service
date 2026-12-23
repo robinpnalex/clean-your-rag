@@ -1,0 +1,16 @@
+[Unit]
+Description=Summer on a private LAN or VPN interface
+Wants=summer.service
+After=summer.service
+StartLimitIntervalSec=0
+
+[Service]
+# Replace <YOUR_IP>, <YOUR_INTERFACE>, and <YOUR_SUBNET>/24 before enabling.
+ExecStart=/usr/bin/socat -T 450 TCP4-LISTEN:8765,bind=<YOUR_IP>,so-bindtodevice=<YOUR_INTERFACE>,range=<YOUR_SUBNET>/24,reuseaddr,fork,max-children=96 UNIX-CONNECT:%h/clean-your-rag/explorer.sock
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

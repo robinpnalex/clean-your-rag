@@ -1,0 +1,75 @@
+# Copy this file to summer.toml and adjust for your machine.
+# summer.toml is gitignored so local paths, IPs, and team rules stay private.
+
+[brand]
+name = "Summer"
+# Optional team or lab name (leave empty for generic labels).
+team = ""
+headline = "Explore local projects"
+footer = "Runs locally with Gemma 4"
+assistant = "Gemma"
+examples = [
+  "How do I run tests?",
+  "Recent commits",
+  "What changed this month?",
+]
+
+[index]
+# Where the SQLite index and wiki cache are stored (created with chmod 700).
+data_dir = "./data"
+# Folders scanned recursively (up to depth 3) for Git repositories.
+roots = ["~/projects"]
+# Optional extra repositories outside the normal scan: "/abs/path" = "Display Name"
+audited = {}
+# Optional safety checks for shared servers (disabled by default for local use).
+require_mount = ""
+min_free_gb = 1
+min_projects = 1
+min_files = 1
+min_chunks = 1
+min_commits = 0
+smoke_query = ""
+# Prefixes stripped from displayed paths in the UI (defaults to `roots`).
+# strip_prefixes = ["/home/you/projects"]
+
+[models]
+# Standard single Ollama server works out of the box.
+# On a shared GPU server you can point embed_url and answer_url at separate instances.
+embed_url = "http://127.0.0.1:11434"
+embed_model = "qwen3-embedding:0.6b"
+embed_num_gpu = 0
+embed_num_thread = 5
+embed_num_ctx = 2048
+
+answer_url = "http://127.0.0.1:11434"
+answer_model = "gemma4:e4b"
+answer_num_ctx = 4096
+
+# Set gpu_index >= 0 to check free NVIDIA VRAM via `nvidia-smi -i <index>` before loading the LLM.
+# Leave at -1 for Mac, CPU, AMD, or unmanaged single-GPU setups.
+gpu_index = -1
+gpu_min_free_mb = 5600
+gpu_name = "GPU"
+
+[server]
+host = "127.0.0.1"
+port = 8765
+# Set unix_socket (or SUMMER_SOCKET) to bind a Unix socket behind Apache/nginx instead of TCP.
+unix_socket = ""
+# Extra Host headers allowed in addition to localhost and 127.0.0.1 (e.g. ["summer.local"]).
+allowed_hosts = []
+
+[ownership]
+# GitHub/GitLab orgs and README/name regexes that identify your team's repositories.
+team_orgs = []
+team_patterns = []
+
+[domains]
+# Category name -> case-insensitive regex matched against repository name + README preview.
+"Robotics" = "quadruped|locomotion|legged|unitree|robotic|robotlab|go2|mujoco"
+"Perception" = "vision|perception|segmentation|detection|camera|lidar|point.cloud|realsense|slam|depth|image|splat|yolo|sam3|stereo"
+"Autonomy" = "autonomous|navigation|planning|traffic|lane|driving|autonav|path.plan|odometry|collision"
+"Aerial systems" = "drone|quadrotor|px4|airsim|aerial|uav|autopilot|flight control"
+"Simulation" = "simulator|simulation|gazebo|isaac|mujoco|unreal|airsim|sim.to.real"
+"Machine learning" = "reinforcement|neural|deep.learning|transformer|llm|training|learning|pytorch|language model|policy optimization"
+"Infrastructure" = "kubernetes|microservice|serverless|benchmarking|helm|observability|infrastructure|telemetry|deployment"

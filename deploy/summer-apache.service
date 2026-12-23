@@ -1,0 +1,15 @@
+[Unit]
+Description=Summer Unix socket bridge for Apache
+Wants=summer.service
+After=summer.service
+StartLimitIntervalSec=0
+
+[Service]
+# Give www-data access only to ~/summer-web via ACLs.
+ExecStart=/usr/bin/socat -T 450 UNIX-LISTEN:%h/summer-web/apache.sock,unlink-early,fork,max-children=96 UNIX-CONNECT:%h/clean-your-rag/explorer.sock
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

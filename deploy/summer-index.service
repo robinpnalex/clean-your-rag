@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh Summer RAG code, documentation and Git history
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/clean-your-rag
+ExecStart=%h/clean-your-rag/.venv/bin/python -u refresh.py
+ExecStart=%h/clean-your-rag/.venv/bin/python -u library.py
+ExecStart=%h/clean-your-rag/.venv/bin/python -u wiki.py
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+TimeoutStartSec=2h

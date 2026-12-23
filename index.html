@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" href="/sun.png" />
+    <title>Summer · Project Explorer</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/explorer.js"></script>
+  </head>
+  <body>
+    <button type="button" id="skip">Skip to content</button>
+    <header>
+      <div class="wrap bar">
+        <a href="#home" class="brand" aria-label="Home">
+          <img src="/sun.png" alt="" width="34" height="34" />
+          <span id="brandName">SUMMER</span>
+        </a>
+        <nav aria-label="Main">
+          <a href="#home">Overview</a><a href="#projects">Projects</a><a href="#activity">Activity</a>
+        </nav>
+        <div id="headslot"></div>
+        <div class="tools">
+          <button type="button" id="typeSize" aria-label="Larger text" aria-pressed="false">
+            <span aria-hidden="true">A<small>a</small></span>
+          </button>
+          <button type="button" id="theme" aria-label="Dark mode" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+              <path class="moon" d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z" />
+              <g class="sun">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19" />
+              </g>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <section id="hero" aria-label="Search the index" hidden>
+      <div class="wrap">
+        <svg id="terrain" preserveAspectRatio="none" aria-hidden="true" viewBox="0 0 650 216"></svg>
+        <h1 tabindex="-1">Explore local projects</h1>
+        <p id="counts"></p>
+        <div id="heroslot">
+          <form id="finder" role="search">
+            <div class="query">
+              <span data-icon="search"></span>
+              <a id="scope" hidden></a>
+              <input
+                id="q"
+                type="search"
+                role="combobox"
+                aria-label="Search projects or ask a question"
+                aria-expanded="false"
+                aria-controls="suggest"
+                aria-autocomplete="list"
+                maxlength="500"
+                autocomplete="off"
+                enterkeyhint="search"
+              />
+              <kbd aria-hidden="true">/</kbd>
+              <button type="button" id="ask"><span data-icon="spark"></span><span id="askLabel">Ask Gemma</span></button>
+            </div>
+            <div id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
+          </form>
+        </div>
+      </div>
+    </section>
+    <main class="wrap">
+      <div id="status" role="status"></div>
+      <div id="content"></div>
+    </main>
+    <footer class="wrap"><span id="foot"></span><span id="footBrand">Runs locally with Gemma 4</span></footer>
+    <dialog id="dialog" aria-labelledby="dialogTitle">
+      <div class="sheethead">
+        <h2 id="dialogTitle" tabindex="-1"></h2>
+        <button type="button" id="close" aria-label="Close" data-icon="close"></button>
+      </div>
+      <div id="detail"></div>
+    </dialog>
+  </body>
+</html>
