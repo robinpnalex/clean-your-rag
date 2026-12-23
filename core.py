@@ -18,6 +18,16 @@ def ollama(base_url, path, body=None, timeout=90):
         return json.load(res)
 
 
+def ollama_stream(base_url, path, body, timeout=360):
+    url = f"{base_url.rstrip('/')}/api/{path}"
+    req = http.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with http.urlopen(req, timeout=timeout) as res:
+        for raw in res:
+            line = raw.strip()
+            if line:
+                yield json.loads(line)
+
+
 def embed(xs):
     cfg = config.CFG
     return np.array(

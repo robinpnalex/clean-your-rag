@@ -1035,7 +1035,34 @@ async function searchPage(seq) {
     askGemma(reply, query, seq)
   }
 }
+function renderAnswer(node, answer, hits) {
+  const frag = document.createDocumentFragment()
+  answer.split(/(\[\d+(?:\s*,\s*\d+)*\])/).forEach((part, i) => {
+    const refs = i % 2 ? part.match(/\d+/g).map(Number) : []
+    if (refs.length && refs.every((n) => hits[n - 1]))
+      frag.append(...refs.map((n) => cite(n, byId.get(hits[n - 1].id), hits[n - 1])))
+    else frag.append(inline(part))
+  })
+  node.replaceChildren(frag)
+}
 async function askGemma(reply, query, seq) {
+  const key = 'ask' + JSON.stringify(query)
+  const renderDone = (answer, hits) => {
+    const text = el('p', 'answer')
+    renderAnswer(text, answer, hits)
+    reply.replaceChildren(
+      box('top', el('h2', '', `${ui.assistant}’s answer`), el('small', '', 'Generated. Check the sources.')),
+      text,
+      hits.length > 0 && sourceList(hits, (h) => byId.get(h.id), true),
+    )
+  }
+  if (cache.has(key)) {
+    try {
+      const { answer, hits } = await cache.get(key)
+      if (seq === view) renderDone(answer, hits)
+      return
+    } catch {}
+  }
   const clock = el('small')
   clock.setAttribute('aria-hidden', 'true')
   const began = Date.now()
@@ -1044,30 +1071,92 @@ async function askGemma(reply, query, seq) {
     clock.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
   }
   tick()
-  const timer = setInterval(() => (seq === view ? tick() : clearInterval(timer)), 1000)
-  reply.replaceChildren(
-    box('top', el('h2', '', `${ui.assistant} is reading the sources`), clock),
-    el(
-      'p',
-      'note',
-      'The first question after a break can take a few minutes. Search results are ready below.',
-    ),
+  const controller = new AbortController()
+  const timer = setInterval(() => {
+    if (seq === view) tick()
+    else {
+      clearInterval(timer)
+      controller.abort()
+    }
+  }, 1000)
+  const title = el('h2', '', `${ui.assistant} is reading the sources`)
+  const text = el('p', 'answer')
+  const note = el(
+    'p',
+    'note',
+    'The first question after a break can take a few minutes. Search results are ready below.',
   )
+  reply.replaceChildren(box('top', title, clock), note)
   try {
-    const { answer, hits } = await api('ask', query)
-    const text = el('p', 'answer')
-    answer.split(/(\[\d+(?:\s*,\s*\d+)*\])/).forEach((part, i) => {
-      const refs = i % 2 ? part.match(/\d+/g).map(Number) : []
-      if (refs.length && refs.every((n) => hits[n - 1]))
-        text.append(...refs.map((n) => cite(n, byId.get(hits[n - 1].id), hits[n - 1])))
-      else text.append(inline(part))
+    await ready
+    const res = await fetch('/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ ...query, stamp, stream: true }),
+      signal: controller.signal,
     })
-    reply.replaceChildren(
-      box('top', el('h2', '', `${ui.assistant}’s answer`), el('small', '', 'Generated. Check the sources.')),
-      text,
-      sourceList(hits, (h) => byId.get(h.id), true),
-    )
+    if (res.status === 409)
+      throw Error('The index was just refreshed. Reload the page to see the new version.')
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      throw Error(body.error || 'Could not load this. Please try again.')
+    }
+    if (!res.headers.get('content-type')?.includes('text/event-stream') || !res.body) {
+      const data = await res.json()
+      cache.set(key, Promise.resolve(data))
+      if (seq === view) renderDone(data.answer, data.hits)
+      return
+    }
+    let answer = ''
+    let hits = []
+    let sourcesEl = null
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    const handle = (frame) => {
+      let ev = 'message'
+      const dataLines = []
+      for (const line of frame.split(/\r?\n/)) {
+        if (line.startsWith('event:')) ev = line.slice(6).trim()
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
+      }
+      if (!dataLines.length) return
+      const data = JSON.parse(dataLines.join('\n'))
+      if (ev === 'sources') {
+        hits = data.hits || []
+        if (hits.length) {
+          sourcesEl = sourceList(hits, (h) => byId.get(h.id), true)
+          reply.append(sourcesEl)
+        }
+      } else if (ev === 'token') {
+        if (!answer) {
+          title.textContent = `${ui.assistant}’s answer`
+          note.replaceWith(text)
+        }
+        answer += data.text || ''
+        renderAnswer(text, answer, hits)
+      } else if (ev === 'error') {
+        throw Error(data.error || `${ui.assistant} could not answer. Search remains available.`)
+      }
+    }
+    while (true) {
+      const { value, done } = await reader.read()
+      if (seq !== view) {
+        controller.abort()
+        return
+      }
+      buf += decoder.decode(value || new Uint8Array(), { stream: !done })
+      const frames = buf.split(/\r?\n\r?\n/)
+      buf = frames.pop()
+      for (const frame of frames) if (frame.trim()) handle(frame)
+      if (done) break
+    }
+    if (buf.trim()) handle(buf)
+    if (!answer) throw Error(`${ui.assistant} returned an empty response.`)
+    cache.set(key, Promise.resolve({ answer, hits }))
+    if (seq === view) renderDone(answer, hits)
   } catch (error) {
+    if (controller.signal.aborted || seq !== view) return
     reply.replaceChildren(
       el('h2', '', 'No answer this time'),
       el('p', 'note', error.message),

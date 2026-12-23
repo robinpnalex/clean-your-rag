@@ -35,6 +35,21 @@ Machine- and team-specific settings live in `summer.toml` (gitignored; see [summ
 
 Only files committed at `HEAD` are indexed. Common secret/email patterns are redacted on a best-effort basis, and sensitive filenames (`.env`, `*secret*`, `*private_key*`, etc.) are skipped.
 
+## MCP Server
+
+Expose the local index to coding agents (Claude Code, Codex, Cursor, etc.) over stdio—no extra dependencies and works even when Ollama is stopped:
+
+```json
+{
+  "mcpServers": {
+    "summer": {
+      "command": "/path/to/clean-your-rag/.venv/bin/python",
+      "args": ["/path/to/clean-your-rag/mcp_server.py"]
+    }
+  }
+}
+```
+
 ## Deploy & Test
 
 - **Shared server:** Example `systemd` user units, Apache proxy config, and Avahi `.local` announcer are in `deploy/`. There is no built-in login; expose only on `127.0.0.1` or a private LAN/VPN.

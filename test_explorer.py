@@ -17,6 +17,7 @@ import classify
 import config
 import features
 import library
+import mcp_server
 import refresh
 import wiki
 
@@ -280,6 +281,87 @@ team_orgs = ["acme-lab"]
         body = r.get_json()
         self.assertIn("[1]", body["answer"])
         self.assertTrue(body["hits"])
+
+    def test_ask_streaming_sse(self):
+        def fake_stream(base_url, path, body, timeout=360):
+            self.assertTrue(body["stream"])
+            yield {"message": {"content": "PPO "}, "done": False}
+            yield {"message": {"content": "trains [1]."}, "done": False}
+            yield {"message": {"content": ""}, "done": True}
+
+        with (
+            patch("app.embed", side_effect=_fake_embed),
+            patch("core.embed", side_effect=_fake_embed),
+            patch("app.ollama_stream", side_effect=fake_stream),
+        ):
+            with self.c.post("/ask", json={"q": "How is PPO implemented?", "mode": "code", "stream": True}) as r:
+                self.assertEqual(r.status_code, 200)
+                self.assertIn("text/event-stream", r.content_type)
+                raw = r.get_data(as_text=True)
+
+        events = []
+        for frame in raw.strip().split("\n\n"):
+            ev, data = "", ""
+            for line in frame.splitlines():
+                if line.startswith("event: "):
+                    ev = line[7:]
+                elif line.startswith("data: "):
+                    data = line[6:]
+            events.append((ev, json.loads(data)))
+
+        self.assertEqual([ev for ev, _ in events], ["sources", "token", "token", "done"])
+        self.assertTrue(events[0][1]["hits"])
+        self.assertEqual("".join(d["text"] for ev, d in events if ev == "token"), "PPO trains [1].")
+        self.assertFalse(app_mod.gate.locked())
+
+    def test_mcp_server(self):
+        init = mcp_server.handle_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}
+        )
+        self.assertEqual(init["result"]["protocolVersion"], "2025-03-26")
+        self.assertIsNone(mcp_server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+        tools = mcp_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
+        self.assertEqual(
+            {t["name"] for t in tools},
+            {"list_projects", "search", "get_project_wiki", "list_files", "read_file"},
+        )
+
+        def call(tool_name, arguments):
+            resp = mcp_server.handle_message(
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments}}
+            )["result"]
+            return resp["isError"], json.loads(resp["content"][0]["text"]) if not resp["isError"] else resp["content"][0]["text"]
+
+        err, listed = call("list_projects", {"category": "team"})
+        self.assertFalse(err)
+        self.assertEqual(listed["total"], 2)
+
+        # Verify search works even when Ollama embedding fails (lexical fallback).
+        with patch("app.embed", side_effect=OSError("ollama offline")):
+            err, found = call("search", {"query": "federated learning", "mode": "projects"})
+        self.assertFalse(err)
+        self.assertEqual(found["hits"][0]["project"], "fed_sim")
+
+        err, code_hits = call("search", {"query": "class PPO", "mode": "code"})
+        self.assertFalse(err)
+        self.assertEqual(code_hits["hits"][0]["project"], "quadruped_rl")
+
+        err, wiki_data = call("get_project_wiki", {"project": "quadruped_rl"})
+        self.assertFalse(err)
+        self.assertIn("overview", wiki_data["sections"])
+
+        err, files_data = call("list_files", {"project": "quadruped_rl"})
+        self.assertFalse(err)
+        self.assertIn("train.py", {f["path"] for f in files_data["files"]})
+
+        err, file_data = call("read_file", {"project": "quadruped_rl", "path": "train.py"})
+        self.assertFalse(err)
+        self.assertIn("[redacted]", file_data["sections"][0]["body"])
+
+        err, msg = call("read_file", {"project": "missing_repo", "path": "x.py"})
+        self.assertTrue(err)
+        self.assertIn("Unknown project", msg)
 
     def test_manual_classify_cli(self):
         target = next(e for e in self.es.values() if e["name"] == "unitree_ref")
