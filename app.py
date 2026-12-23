@@ -366,6 +366,16 @@ def search_files(q, mode, pid, es, expand=False):
         )
         toks = ['"' + w + '"' for w in words]
         channels = []
+        raw_words = re.findall(r"[^\W_]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", q).lower())
+        if mode == "code" and 1 < len(raw_words) <= 5 and raw_words[0] in ("class", "def", "fn", "func", "function", "struct", "interface", "enum"):
+            decl_phrase = '"' + " ".join(raw_words) + '"'
+            decl_rows = (
+                db()
+                .execute(base + " and rank match 'bm25(8.0,1.0)' order by rank limit 50", [decl_phrase] + args)
+                .fetchall()
+            )
+            if decl_rows:
+                channels.append((1.6, decl_rows))
         if 1 < len(toks) <= 5:
             phrase = '"' + " ".join(words) + '"'
             phrase_rows = (
@@ -437,13 +447,13 @@ def search_files(q, mode, pid, es, expand=False):
             path = r["path"]
             pl = path.lower()
             if ql and (pl.endswith("/" + ql) or pl == ql):
-                s += 0.025
+                s += 0.04
             if def_pat.search(body):
-                s += 0.018
+                s += 0.03
             if q and q in body:
-                s += 0.008
+                s += 0.035
             elif ql and ql in body.casefold():
-                s += 0.004
+                s += 0.015
             if mode == "config" and Path(path).name in MANIFESTS:
                 s += 0.012
             if r["project"] in es:
