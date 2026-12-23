@@ -1747,7 +1747,9 @@ function placeFinder() {
   if ($('finder').parentNode !== slot) slot.append($('finder'))
   const scoped = byId.get(scopeId())
   input.value = params.get('q') || ''
-  input.placeholder = scoped ? 'Search this project' : 'Search or ask a question'
+  input.placeholder = scoped
+    ? 'Search this project (path:, ext:, author:)'
+    : 'Search or ask a question (repo:, path:, ext:, author:)'
   $('scope').hidden = !scoped
   if (scoped) {
     $('scope').href = project ? to('projects') : refine({ project: '' })

@@ -27,7 +27,7 @@ ollama pull gemma4:e4b
 .venv/bin/python app.py
 ```
 
-Open `http://127.0.0.1:8765`.
+Open `http://127.0.0.1:8765`. Search supports inline filters (`repo:`, `path:`, `ext:`/`lang:`, `author:`).
 
 ## Configuration
 

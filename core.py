@@ -28,7 +28,7 @@ def ollama_stream(base_url, path, body, timeout=360):
                 yield json.loads(line)
 
 
-def embed(xs):
+def embed(xs, timeout=90):
     cfg = config.CFG
     return np.array(
         ollama(
@@ -44,6 +44,7 @@ def embed(xs):
                     num_thread=cfg.embed_num_thread,
                 ),
             ),
+            timeout=timeout,
         )["embeddings"],
         dtype="float32",
     )

@@ -1,5 +1,6 @@
 """Build the FTS5 and embedding SQLite snapshot from staged repositories."""
 
+import ast
 import collections
 from contextlib import closing
 import hashlib
@@ -10,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import time
+import warnings
 
 from collect import decode, discovery
 import config
@@ -49,24 +51,165 @@ def extract(p, b):
         yield "", redact(decode(b))
 
 
-def chunks(text):
-    lines = text.split("\n")
-    i = 0
-    while i < len(lines):
+BRACE_EXT = {
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".cu", ".cuh",
+    ".js", ".jsx", ".ts", ".tsx", ".rs", ".go", ".java", ".cs", ".kt", ".swift",
+}
+BRACE_DEF = re.compile(
+    r"^(?:export\s+(?:default\s+)?)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?"
+    r"(?:class|struct|interface|enum|namespace|impl|trait|fn|func|function)\s+([A-Za-z_]\w*)"
+)
+
+
+def _emit_window(lines, start_idx, end_idx, scope):
+    i = start_idx
+    while i < end_idx:
         j = i
         n = 0
-        while j < len(lines) and n < 1450 and j - i < 58:
+        while j < end_idx and n < 1450 and j - i < 58:
             n += len(lines[j]) + 1
             j += 1
         s = "\n".join(lines[i:j])
         if s.strip():
             for a in range(0, len(s), 3000):
-                yield i + 1, j, s[a : a + 3000]
+                yield scope, i + 1, j, s[a : a + 3000]
         i = j
 
 
+def _emit_span(lines, start_idx, end_idx, scope):
+    if start_idx >= end_idx:
+        return
+    s = "\n".join(lines[start_idx:end_idx])
+    if not s.strip():
+        return
+    if end_idx - start_idx <= 65 and len(s) <= 1800:
+        yield scope, start_idx + 1, end_idx, s
+    else:
+        yield from _emit_window(lines, start_idx, end_idx, scope)
+
+
+def _node_start(node):
+    starts = [node.lineno] + [d.lineno for d in getattr(node, "decorator_list", ())]
+    return max(0, min(starts) - 1)
+
+
+def _python_chunks(lines, text):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(text)
+    if len(lines) <= 58 and len(text) <= 1450:
+        tops = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
+        scope = ""
+        if len(tops) == 1:
+            n = tops[0]
+            scope = f"class {n.name}" if isinstance(n, ast.ClassDef) else n.name
+        yield from _emit_span(lines, 0, len(lines), scope)
+        return
+    spans = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            spans.append((_node_start(node), node.end_lineno or node.lineno, node.name))
+        elif isinstance(node, ast.ClassDef):
+            s0 = _node_start(node)
+            e0 = node.end_lineno or node.lineno
+            body_text = "\n".join(lines[s0:e0])
+            methods = [m for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            if (e0 - s0 <= 65 and len(body_text) <= 1800) or not methods:
+                spans.append((s0, e0, f"class {node.name}"))
+            else:
+                cur = s0
+                for m in methods:
+                    ms = _node_start(m)
+                    me = m.end_lineno or m.lineno
+                    if ms > cur:
+                        spans.append((cur, ms, f"class {node.name}"))
+                    spans.append((ms, me, f"{node.name}.{m.name}"))
+                    cur = me
+                if cur < e0:
+                    spans.append((cur, e0, f"class {node.name}"))
+    spans.sort()
+    cursor = 0
+    for s0, e0, scope in spans:
+        if s0 > cursor:
+            yield from _emit_window(lines, cursor, s0, "")
+        if e0 > cursor:
+            yield from _emit_span(lines, max(s0, cursor), min(e0, len(lines)), scope)
+            cursor = max(cursor, min(e0, len(lines)))
+    if cursor < len(lines):
+        yield from _emit_window(lines, cursor, len(lines), "")
+
+
+def _markdown_chunks(lines):
+    stack = []
+    fence = None
+    sec_start = 0
+    sec_scope = ""
+    for idx, line in enumerate(lines):
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            marker = stripped[:3]
+            fence = None if fence == marker else (marker if fence is None else fence)
+            continue
+        if fence is not None:
+            continue
+        m = re.match(r"^(#{1,3})\s+(.+?)\s*#*$", line)
+        if m:
+            if idx > sec_start:
+                yield from _emit_span(lines, sec_start, idx, sec_scope)
+            level = len(m.group(1))
+            title = re.sub(r"[`*_]", "", m.group(2)).strip()[:48]
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, title))
+            sec_scope = " > ".join(t for _, t in stack)[:80]
+            sec_start = idx
+    if sec_start < len(lines):
+        yield from _emit_span(lines, sec_start, len(lines), sec_scope)
+
+
+def _brace_chunks(lines):
+    sec_start = 0
+    sec_scope = ""
+    chars = 0
+    for idx, line in enumerate(lines):
+        m = BRACE_DEF.match(line)
+        if m and idx > sec_start and (idx - sec_start >= 8 or chars >= 350):
+            yield from _emit_span(lines, sec_start, idx, sec_scope)
+            sec_start = idx
+            sec_scope = m.group(1)
+            chars = len(line) + 1
+        else:
+            if m and not sec_scope:
+                sec_scope = m.group(1)
+            chars += len(line) + 1
+    if sec_start < len(lines):
+        yield from _emit_span(lines, sec_start, len(lines), sec_scope)
+
+
+def chunks(text, path="", base_part=""):
+    lines = text.split("\n")
+    if base_part:
+        yield from _emit_window(lines, 0, len(lines), base_part)
+        return
+    ext = Path(path).suffix.lower()
+    if ext == ".py":
+        try:
+            yield from _python_chunks(lines, text)
+            return
+        except (SyntaxError, ValueError, RecursionError):
+            pass
+    elif ext in (".md", ".mdx"):
+        yield from _markdown_chunks(lines)
+        return
+    elif ext in BRACE_EXT:
+        yield from _brace_chunks(lines)
+        return
+    yield from _emit_window(lines, 0, len(lines), "")
+
+
 def norm(t):
-    return re.sub("([a-z])([A-Z])", r"\1 \2", t)
+    t = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", t)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", t)
 
 
 def main():
@@ -169,14 +312,13 @@ def main():
                 if fallback is not None
                 else src.execute("select body from blobs where hash=?", (h,)).fetchone()[0]
             )
-            for part, t in extract(path, b):
-                for start, end, s in chunks(t):
-                    sym = " ".join(
-                        re.findall(
-                            r"(?m)^\s*(?:async\s+def|def|class|function|fn|struct|interface|enum|func)\s+(\w+)",
-                            s,
-                        )
+            for base_part, t in extract(path, b):
+                for part, start, end, s in chunks(t, path=path, base_part=base_part):
+                    defs = re.findall(
+                        r"(?m)^\s*(?:async\s+def|def|class|function|fn|struct|interface|enum|func)\s+(\w+)",
+                        s,
                     )
+                    sym = " ".join(dict.fromkeys(([part] if part else []) + defs))
                     cid = db.execute(
                         "insert into chunks(hash,part,start,end,body) values(?,?,?,?,?)",
                         (h, part, start, end, s),

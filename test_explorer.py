@@ -93,12 +93,26 @@ class ExplorerTest(unittest.TestCase):
                     "Reinforcement learning locomotion controller for quadruped robots.\n\n"
                     "## Setup\n\nRun `pip install -r requirements.txt` to get started.\n"
                 ),
-                "train.py": (
-                    "class PPO:\n"
+                "core_policy.py": (
+                    "class PPOTrainer:\n"
+                    "    def reset_policy(self):\n"
+                    + "".join(f"        x_{i} = {i} * 2  # buffer padding line\n" for i in range(60))
+                    + "        return 0\n\n"
                     "    def compute_observations(self, state):\n"
                     "        return state * 2\n"
+                ),
+                "train.py": (
+                    "from core_policy import PPOTrainer\n\n"
+                    "class PPO:\n"
+                    "    def compute_observations(self, state):\n"
+                    "        return PPOTrainer().compute_observations(state)\n"
                     "\n"
                     "API_KEY = 'sk-secretvalue1234567890abcdef'\n"
+                ),
+                "tests/test_ppo.py": (
+                    "from core_policy import PPOTrainer\n\n"
+                    "def test_obs():\n"
+                    "    assert PPOTrainer().compute_observations(1) == 2\n"
                 ),
                 "requirements.txt": "torch==2.4.0\nnumpy==1.26.4\n",
                 "secrets.env": "PASSWORD=should_never_be_indexed\n",
@@ -324,7 +338,7 @@ team_orgs = ["acme-lab"]
         tools = mcp_server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
         self.assertEqual(
             {t["name"] for t in tools},
-            {"list_projects", "search", "get_project_wiki", "list_files", "read_file"},
+            {"list_projects", "search", "get_repo_map", "get_project_wiki", "list_files", "read_file"},
         )
 
         def call(tool_name, arguments):
@@ -357,11 +371,49 @@ team_orgs = ["acme-lab"]
 
         err, file_data = call("read_file", {"project": "quadruped_rl", "path": "train.py"})
         self.assertFalse(err)
-        self.assertIn("[redacted]", file_data["sections"][0]["body"])
+        self.assertIn("[redacted]", "\n".join(s["body"] for s in file_data["sections"]))
 
         err, msg = call("read_file", {"project": "missing_repo", "path": "x.py"})
         self.assertTrue(err)
         self.assertIn("Unknown project", msg)
+
+        err, rmap = call("get_repo_map", {"project": "quadruped_rl"})
+        self.assertFalse(err)
+        self.assertIn("core_policy.py", rmap["map"])
+        self.assertIn("class PPOTrainer:", rmap["map"])
+        self.assertLess(rmap["map"].index("core_policy.py"), rmap["map"].index("tests/test_ppo.py"))
+
+    def test_ast_chunking_filters_and_fast_routing(self):
+        # Large Python class splits on methods and preserves enclosing scope in `part`.
+        hits = self.search("PPOTrainer compute_observations", mode="code")["hits"]
+        self.assertTrue(hits)
+        self.assertTrue(any("PPOTrainer.compute_observations" in h["label"] for h in hits))
+        # Implementation files rank ahead of tests/ unless tests are queried.
+        self.assertFalse(hits[0]["path"].startswith("tests/"))
+
+        # Markdown headings are preserved in chunk labels.
+        doc_hits = self.search("pip install", mode="docs")["hits"]
+        self.assertTrue(any("Setup" in h["label"] for h in doc_hits))
+
+        # Zoekt-style inline filters narrow search cleanly.
+        self.assertTrue(all(self.es[h["id"]]["name"] == "fed_sim" for h in self.search("repo:fed_sim aggregate")["hits"] if h["kind"] == "code"))
+        self.assertTrue(all(h["path"].endswith(".py") for h in self.search("lang:python compute_observations")["hits"] if h["kind"] == "code"))
+        self.assertTrue(all("docs/" in h["path"] for h in self.search("path:docs/ terrain")["hits"] if h["kind"] == "docs"))
+        author_hits = self.search("author:Bob straggler")["hits"]
+        self.assertTrue(author_hits and all("Bob" in h["label"] for h in author_hits))
+
+        # Auto routing for code/config/history/people does NOT block on Ollama embed.
+        app_mod.vector.cache_clear()
+        with patch("app.embed", side_effect=AssertionError("embed should not be called")):
+            for q, expected in [
+                ("class PPO", "code"),
+                ("Which projects use TensorRT?", "config"),
+                ("What changed this month?", "history"),
+                ("Who worked on fed_sim?", "people"),
+            ]:
+                r = self.c.post("/search", json={"q": q, "mode": "auto"}).get_json()
+                self.assertEqual(r["route"], expected)
+                self.assertTrue(r["hits"])
 
     def test_manual_classify_cli(self):
         target = next(e for e in self.es.values() if e["name"] == "unitree_ref")

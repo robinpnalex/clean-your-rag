@@ -189,8 +189,24 @@ def subject(q):
     return " ".join(q.strip(" ?!.,").split())
 
 
-def smart(q, pid, es, vs, rank, overview, search_files, git_results, db):
-    route = "projects" if any(e["name"].lower() == q.lower() for e in es.values()) else intent(q)
+DOC_EXTS = {"md", "mdx", "rst", "txt", "tex", "org", "adoc", "pdf"}
+CFG_EXTS = {"yaml", "yml", "toml", "xml", "cmake", "gradle", "json"}
+
+
+def smart(q, pid, es, vs, rank, overview, search_files, git_results, db, fast_rank=None):
+    qfilters = getattr(g, "qfilters", {}) or {}
+    if qfilters.get("author") and not qfilters.get("path") and not qfilters.get("exts"):
+        route = "history"
+    elif qfilters.get("path") or qfilters.get("exts"):
+        exts = set(qfilters.get("exts") or ())
+        if exts and exts <= DOC_EXTS:
+            route = "docs"
+        elif exts and exts <= CFG_EXTS:
+            route = "config"
+        else:
+            route = "code"
+    else:
+        route = "projects" if any(e["name"].lower() == q.lower() for e in es.values()) else intent(q)
     g.route = route
     if not es:
         return []
@@ -201,7 +217,8 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db):
         if len(es[i]["name"]) > 2 and re.search(r"(?<!\w)" + re.escape(es[i]["name"]) + r"(?!\w)", q, re.I)
     ]
     named.sort(key=lambda i: -len(es[i]["name"]))
-    order = [pid] if pid else rank(focus or q, es, vs)
+    ranker = (fast_rank or rank) if route in ("code", "config", "history", "people") else rank
+    order = [pid] if pid else ranker(focus or q, es, vs)
     if named and not pid:
         order = list(dict.fromkeys(named + order))
     top = pid or (
@@ -246,7 +263,7 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db):
         return found + projects[: 1 if top else 2]
     if route == "history":
         dates = within(q.lower())
-        if dates:
+        if dates and not qfilters.get("author"):
             sql = (
                 "select * from commits where day>=? and day<? and project in ("
                 + ",".join(map(str, [top] if top else list(es)))
@@ -264,6 +281,9 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db):
             ]
         return git_results("" if top else focus, "history", top, es)[:20]
     if route == "docs":
+        if qfilters.get("path") or qfilters.get("exts"):
+            docs = search_files(focus or q, "docs", top, es)
+            return docs[:12] + projects[:3]
         docs = []
         for i in order[: 1 if top else 3]:
             for term in ["installation", "getting started", "usage", "setup"]:
@@ -284,7 +304,7 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db):
         hits = search_files(needle, route, top, es)
         if route == "config":
             hits += search_files(needle, "code", top, es)[:5]
-        if route == "code" and not hits:
+        if route == "code" and not hits and not qfilters.get("exts"):
             hits = search_files(needle, "docs", top, es)
         if "reward" in needle.lower() and re.search("(?i)quadruped|locomotion|legged|robot", q):
             hits.sort(
@@ -294,13 +314,7 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db):
                 )
             )
         else:
-            hits.sort(
-                key=lambda h: (
-                    h["kind"] != route,
-                    not bool(re.search(r"(?im)^\s*(?:class|def)\s+" + re.escape(needle) + r"\b", h["text"])),
-                    -prefer(es[h["id"]]),
-                )
-            )
+            hits.sort(key=lambda h: h["kind"] != route)
         seen = set()
         unique = []
         more = []

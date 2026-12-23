@@ -4,6 +4,7 @@ Run:
     .venv/bin/python mcp_server.py
 """
 
+from collections import defaultdict
 from contextlib import closing
 import json
 import re
@@ -14,7 +15,7 @@ from flask import g
 
 import app as app_mod
 import config
-from features import allowed, prefer, smart, wiki_page
+from features import allowed, wiki_page
 
 SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -38,11 +39,11 @@ TOOLS = [
     },
     {
         "name": "search",
-        "description": "Search across indexed repositories, code, docs, dependencies, commits, or contributors.",
+        "description": "Search across indexed repositories, code, docs, dependencies, commits, or contributors. Supports inline filters: repo:, path:, ext:/lang:, author:.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Search query."},
+                "query": {"type": "string", "description": "Search query (supports repo:, path:, ext:, author:)."},
                 "mode": {
                     "type": "string",
                     "enum": ["auto", "projects", "code", "docs", "config", "history", "people"],
@@ -55,6 +56,18 @@ TOOLS = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 30, "default": 12},
             },
             "required": ["query"],
+        },
+    },
+    {
+        "name": "get_repo_map",
+        "description": "Return a compact, PageRank-ranked structural map of a repository's key files and class/function signatures.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "Project id, 16-char uid, or exact repository name."},
+                "max_chars": {"type": "integer", "minimum": 500, "maximum": 16000, "default": 4000},
+            },
+            "required": ["project"],
         },
     },
     {
@@ -129,27 +142,81 @@ def _summaries(es):
     return {pid: by_key.get(key(e), "") for pid, e in es.items()}
 
 
-def _lexical_rank(q, es):
-    words = re.findall(r"[^\W_]+", q.lower())
-    ql = q.lower()
-
-    def score(pid):
-        e = es[pid]
-        name = e["name"].lower()
-        hay = (name + " " + e["preview"][:1200]).lower()
-        hits = sum(1 for w in words if w in hay)
-        return (name == ql, ql in name, hits, prefer(e), e["updated"])
-
-    return sorted(es, key=score, reverse=True)
+SIG_RE = re.compile(
+    r"^(\s*(?:export\s+(?:default\s+)?)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?"
+    r"(?:def|class|function|fn|struct|interface|enum|trait|impl|func)\s+([A-Za-z_]\w*)[^\n]{0,90})",
+    re.M,
+)
+GENERIC_SYMS = {"main", "init", "__init__", "run", "get", "set", "test", "setup", "close", "new", "call"}
+ENTRY_RE = re.compile(r"(^|/)(main|app|train|server|cli|model|env|controller|index|lib)\.", re.I)
 
 
-def _rank_safe(q, es, vs):
-    if not q:
-        return list(es)
-    try:
-        return app_mod.rank(q, es, vs)
-    except Exception:
-        return _lexical_rank(q, es)
+def build_repo_map(pid, db, max_chars=4000):
+    rows = db.execute(
+        "select f.path, c.body from files f join chunks c on f.hash=c.hash "
+        "where f.project=? and f.kind='code' order by length(f.path), f.path, c.id limit 1600",
+        (pid,),
+    ).fetchall()
+    sigs = defaultdict(list)
+    defs = defaultdict(set)
+    tokens = defaultdict(set)
+    for r in rows:
+        path = r["path"]
+        body = r["body"]
+        if len(sigs) > 350 and path not in sigs:
+            continue
+        for m in SIG_RE.finditer(body):
+            sig = " ".join(m.group(1).strip().split())
+            sym = m.group(2)
+            if sig not in sigs[path] and len(sigs[path]) < 24:
+                sigs[path].append(sig)
+            if len(sym) >= 3 and sym.lower() not in GENERIC_SYMS:
+                defs[sym].add(path)
+        tokens[path].update(t for t in re.findall(r"[A-Za-z_]\w{2,}", body) if t.lower() not in GENERIC_SYMS)
+
+    files = list(sigs)
+    if not files:
+        return {"files_total": 0, "files_shown": 0, "map": ""}
+
+    # Build directed reference graph (referrer -> definer) and run lightweight PageRank.
+    out_edges = defaultdict(set)
+    for src in files:
+        for tok in tokens[src]:
+            if tok in defs:
+                for dst in defs[tok]:
+                    if dst != src:
+                        out_edges[src].add(dst)
+    n = len(files)
+    rank = {f: 1.0 / n for f in files}
+    for _ in range(6):
+        nxt = {f: 0.15 / n for f in files}
+        for src, dsts in out_edges.items():
+            share = 0.85 * rank[src] / len(dsts)
+            for dst in dsts:
+                nxt[dst] += share
+        rank = nxt
+
+    def priority(path):
+        score = rank[path]
+        if ENTRY_RE.search(path):
+            score *= 1.35
+        if app_mod.TEST_PATH_RE.search(path):
+            score *= 0.55
+        return (score, -path.count("/"), -len(path))
+
+    ordered = sorted(files, key=priority, reverse=True)
+    lines = []
+    used = 0
+    shown = 0
+    for path in ordered:
+        block = [path] + ["  " + s for s in sigs[path][:14]]
+        text = "\n".join(block) + "\n"
+        if used + len(text) > max_chars and shown > 0:
+            break
+        lines.append(text.rstrip("\n"))
+        used += len(text)
+        shown += 1
+    return {"files_total": len(files), "files_shown": shown, "map": "\n".join(lines)}
 
 
 def call_tool(name, args):
@@ -192,7 +259,7 @@ def call_tool(name, args):
             return {"total": len(rows), "projects": rows[:limit], "counts": counts}
 
         if name == "search":
-            q = str(args.get("query", "")).strip()
+            raw_q = str(args.get("query", "")).strip()
             mode = str(args.get("mode", "auto"))
             if mode not in ("auto", "projects", "code", "docs", "config", "history", "people"):
                 raise ValueError(f"Invalid mode: {mode!r}")
@@ -204,29 +271,16 @@ def call_tool(name, args):
                     "tool": args.get("tool", ""),
                 },
             )
+            q, qfilters = app_mod.parse_filters(raw_q)
+            g.qfilters = qfilters
+            if qfilters.get("repo") and args.get("project") is None:
+                needle = qfilters["repo"]
+                selected = {i: e for i, e in selected.items() if needle in e["name"].lower()}
             pid = _resolve_project(args.get("project"), selected) if args.get("project") is not None else None
             if len(selected) != len(es):
                 vs = vs[[j for j, i in enumerate(es) if i in selected]]
                 g.limit_ids = ",".join(map(str, selected)) or "0"
-            if mode == "auto":
-                hits = smart(
-                    q,
-                    pid,
-                    selected,
-                    vs,
-                    _rank_safe,
-                    app_mod.overview,
-                    app_mod.search_files,
-                    app_mod.git_results,
-                    app_mod.db(),
-                )
-            elif mode == "projects":
-                order = [pid] if pid else _rank_safe(q, selected, vs)[:12]
-                hits = [app_mod.overview(selected[i]) for i in order]
-            elif mode in ("history", "people"):
-                hits = app_mod.git_results(q, mode, pid, selected)
-            else:
-                hits = app_mod.search_files(q, mode, pid, selected)
+            hits = app_mod.results(q, mode, pid, selected, vs)
             limit = max(1, min(int(args.get("limit", 12)), 30))
             enriched = [
                 {
@@ -237,6 +291,11 @@ def call_tool(name, args):
                 for h in hits[:limit]
             ]
             return {"route": getattr(g, "route", mode), "hits": enriched}
+
+        if name == "get_repo_map":
+            pid = _resolve_project(args.get("project"), es)
+            max_chars = max(500, min(int(args.get("max_chars", 4000)), 16000))
+            return {"project": es[pid]["name"], **build_repo_map(pid, app_mod.db(), max_chars=max_chars)}
 
         if name == "get_project_wiki":
             pid = _resolve_project(args.get("project"), es)
