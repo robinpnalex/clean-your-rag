@@ -28,21 +28,23 @@ def ollama_stream(base_url, path, body, timeout=360):
                 yield json.loads(line)
 
 
-def embed(xs, timeout=90):
+def embed(xs, timeout=90, url="", num_gpu=None):
     cfg = config.CFG
+    options = dict(num_ctx=cfg.embed_num_ctx, num_gpu=cfg.embed_num_gpu, num_thread=cfg.embed_num_thread)
+    if num_gpu is not None:
+        options["num_gpu"] = num_gpu
+    if options["num_gpu"] < 0:
+        # Let Ollama use whatever hardware it finds.
+        del options["num_gpu"], options["num_thread"]
     return np.array(
         ollama(
-            cfg.embed_url,
+            url or cfg.embed_url,
             "embed",
             dict(
                 model=cfg.embed_model,
                 input=xs,
                 keep_alive=-1,
-                options=dict(
-                    num_ctx=cfg.embed_num_ctx,
-                    num_gpu=cfg.embed_num_gpu,
-                    num_thread=cfg.embed_num_thread,
-                ),
+                options=options,
             ),
             timeout=timeout,
         )["embeddings"],

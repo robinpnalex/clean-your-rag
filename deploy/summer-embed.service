@@ -9,6 +9,8 @@ Restart=on-failure
 RestartSec=10
 Nice=8
 UMask=0077
+# Swapped-out vectors or model weights make a search take minutes
+MemorySwapMax=0
 
 [Install]
 WantedBy=default.target

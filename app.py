@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import functools
+import gzip
 import json
 from pathlib import Path
 import re
@@ -16,10 +17,13 @@ from waitress import serve
 import config
 from core import embed, ollama, ollama_stream
 from features import allowed, annotate, prefer, smart, wiki_page
+from meaning import load, nearest
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 4096
 gate = threading.Lock()
+MEANING_WEIGHT = 2.0
+WAIT_FOR_MEANING = False
 
 
 class MissingIndexError(RuntimeError):
@@ -102,9 +106,29 @@ def check():
         abort(415)
 
 
+@functools.lru_cache(maxsize=16)
+def squeeze(body):
+    return gzip.compress(body, 6)
+
+
 @app.after_request
 def headers(r):
-    r.headers["Cache-Control"] = "no-store"
+    if request.path in ASSETS and r.status_code == 200:
+        # Browsers may keep the page's own files, but must check that they are current.
+        r.headers["Cache-Control"] = "private, no-cache"
+    else:
+        r.headers["Cache-Control"] = "no-store"
+    if (
+        r.status_code == 200
+        and r.mimetype in ("text/html", "text/css", "text/javascript", "application/json")
+        and "gzip" in request.accept_encodings
+    ):
+        r.direct_passthrough = False
+        body = r.get_data()
+        if len(body) > 1000:
+            r.set_data(squeeze(body))
+            r.headers["Content-Encoding"] = "gzip"
+    r.vary.add("Accept-Encoding")
     r.headers["X-Content-Type-Options"] = "nosniff"
     r.headers["Content-Security-Policy"] = (
         "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
@@ -112,24 +136,15 @@ def headers(r):
     return r
 
 
+ASSETS = {"/": "index.html", "/explorer.js": "explorer.js", "/style.css": "style.css", "/sun.png": "sun.png"}
+
+
 @app.get("/")
-def home():
-    return send_file("index.html")
-
-
 @app.get("/explorer.js")
-def script():
-    return send_file("explorer.js")
-
-
 @app.get("/style.css")
-def styles():
-    return send_file("style.css")
-
-
 @app.get("/sun.png")
-def sun():
-    return send_file("sun.png")
+def asset():
+    return send_file(ASSETS[request.path])
 
 
 @app.get("/catalog")
@@ -280,7 +295,8 @@ def rank(q, es, vs):
         dense = [i for i, _ in sorted(zip(es, scores), key=lambda pair: float(pair[1]), reverse=True)]
     except Exception:
         return lex
-    rrf = {}
+    # Rank alone hides how much better the best match is, so also count the distance from it.
+    rrf = {pid: 0.1 * float(x - scores.max()) for pid, x in zip(es, scores)}
     for r, pid in enumerate(dense):
         rrf[pid] = rrf.get(pid, 0.0) + 1.0 / (40 + r)
     for r, pid in enumerate(lex):
@@ -336,7 +352,41 @@ def _path_filter_sql(filt, args):
     return filt, args
 
 
-def search_files(q, mode, pid, es, expand=False):
+def by_meaning(q, mode, filt, args, es):
+    """Rows closest in meaning to the question. Any failure falls back to word search."""
+    try:
+        found = nearest(q, mode, wait=WAIT_FOR_MEANING)
+        sql = "select f.*,c.* from chunks c join files f on f.hash=c.hash where c.id in ({}) and f.kind=?" + filt
+        rows = db().execute(sql.format(",".join(str(i) for i, _ in found)), args).fetchall()
+        if found and filt and len({r["id"] for r in rows}) < 20:
+            inside = [
+                r[0]
+                for r in db().execute(
+                    "select distinct c.id from files f join chunks c on c.hash=f.hash where f.kind=?" + filt, args
+                )
+            ]
+            found = nearest(q, mode, only=inside, limit=60, wait=WAIT_FOR_MEANING)
+            rows = db().execute(sql.format(",".join(str(i) for i, _ in found)), args).fetchall()
+    except (OSError, ValueError, KeyError) as error:
+        app.logger.warning("Searching by words only: %s", error)
+        return []
+    order = {cid: n for n, (cid, _) in enumerate(found)}
+    # Forks repeat the same code, so keep one project per chunk and two versions per file section.
+    rows.sort(key=lambda r: (order[r["id"]], -prefer(es[r["project"]]) if r["project"] in es else 0))
+    out = []
+    chunks = set()
+    copies = {}
+    for r in rows:
+        section = (Path(r["path"]).name, r["part"] or r["start"])
+        if r["id"] in chunks or copies.get(section, 0) >= 2:
+            continue
+        chunks.add(r["id"])
+        copies[section] = copies.get(section, 0) + 1
+        out.append(r)
+    return out
+
+
+def search_files(q, mode, pid, es, expand=False, ask=None):
     words = terms(q)
     filt = " and f.project=?" if pid else ""
     if hasattr(g, "limit_ids"):
@@ -366,6 +416,9 @@ def search_files(q, mode, pid, es, expand=False):
         )
         toks = ['"' + w + '"' for w in words]
         channels = []
+        close = by_meaning(ask or q, mode, filt, args, es)[:80]
+        if close:
+            channels.append((MEANING_WEIGHT, close))
         raw_words = re.findall(r"[^\W_]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", q).lower())
         if mode == "code" and 1 < len(raw_words) <= 5 and raw_words[0] in ("class", "def", "fn", "func", "function", "struct", "interface", "enum"):
             decl_phrase = '"' + " ".join(raw_words) + '"'
@@ -463,6 +516,15 @@ def search_files(q, mode, pid, es, expand=False):
             return s
 
         ranked = [by_key[k] for k in sorted(by_key, key=final_score, reverse=True)]
+        if close and not pid:
+            # Show two parts of a file at most before moving on to the next file.
+            shown = {}
+            first, rest = [], []
+            for r in ranked:
+                name = (r["project"], r["path"])
+                shown[name] = shown.get(name, 0) + 1
+                (first if shown[name] <= 2 else rest).append(r)
+            ranked = first + rest
 
     out = []
     seen = set()
@@ -543,7 +605,7 @@ def git_results(q, mode, pid, es):
 
 
 def results(q, mode, pid, es, vs, expand=False):
-    sf = (lambda fq, fm, fp, fe: search_files(fq, fm, fp, fe, expand=expand)) if expand else search_files
+    sf = functools.partial(search_files, expand=expand)
     if mode == "auto":
         return smart(q, pid, es, vs, rank, overview, sf, git_results, db(), fast_rank=lexical_rank)
     if mode == "projects":
@@ -712,6 +774,7 @@ if __name__ == "__main__":
     cfg = config.CFG
     if not live_db().exists():
         print(f"Warning: index not found at {live_db()}. Run `python refresh.py` first.", flush=True)
+    threading.Thread(target=load, daemon=True).start()
     if cfg.unix_socket:
         print(f"Serving {cfg.brand_name} on unix:{cfg.unix_socket}", flush=True)
         serve(

@@ -23,11 +23,14 @@ ollama pull gemma4:e4b
 
 .venv/bin/python refresh.py
 .venv/bin/python library.py
+.venv/bin/python vectors.py     # optional: search code and docs by meaning
 .venv/bin/python wiki.py        # optional: pre-generate project wikis
 .venv/bin/python app.py
 ```
 
-Open `http://127.0.0.1:8765`. Search supports inline filters (`repo:`, `path:`, `ext:`/`lang:`, `author:`).
+Embedding a large workspace can take hours the first time (about 10 chunks per second on a GTX 1080). You can stop and resume it, later runs only embed what changed, and search matches words until it is done.
+
+Open `http://127.0.0.1:8765`. Ask in plain words ("how is depth turned into a point cloud") or search exact names (`class PPO`). Search supports inline filters (`repo:`, `path:`, `ext:`/`lang:`, `author:`).
 
 ## Configuration
 

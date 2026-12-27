@@ -14,6 +14,7 @@ import numpy as np
 
 import config
 from library import policy
+from meaning import suits
 from wiki import evidence
 
 
@@ -141,7 +142,7 @@ def intent(q):
     if re.search(r"\b(who|authors?|maintainers?|contributors?|worked on|wrote)\b", s):
         return "people"
     if re.search(
-        r"\b(install|how (do|can|to)|getting started|tutorial|instructions|setup|set up|run|build|documentation|guide)\b",
+        r"\b(install|getting started|tutorial|instructions|setup|set up|run|build|documentation|guide)\b",
         s,
     ):
         return "docs"
@@ -154,6 +155,8 @@ def intent(q):
         r"\b(implemented|implementation|implement|function|reward|class|def|source|code|defined|method|algorithm|ppo)\b|\w_\w|\.(py|cpp|ts|js|hpp|cu)\b",
         s,
     ):
+        return "code"
+    if re.match(r"\s*(how|where)\b", s) and suits(q):
         return "code"
     return "projects"
 
@@ -207,10 +210,12 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db, fast_ra
             route = "code"
     else:
         route = "projects" if any(e["name"].lower() == q.lower() for e in es.values()) else intent(q)
+    focus = subject(q)
+    if route == "config" and re.match(r"(?i)\s*(which|what)\b.*\bprojects?\b", q) and len(focus.split()) > 3:
+        route = "projects"
     g.route = route
     if not es:
         return []
-    focus = subject(q)
     named = [
         i
         for i in es
@@ -301,7 +306,9 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db, fast_ra
             needle = re.split(" for ", needle, flags=re.I)[0].strip()
         if route == "code" and "reward" in needle.lower() and "function" in q.lower():
             needle = "reward"
-        hits = search_files(needle, route, top, es)
+        hits = search_files(needle, route, top, es, ask=q)
+        if route == "code" and suits(q) and not qfilters:
+            hits = hits[:9] + search_files(needle, "docs", top, es, ask=q)[:3]
         if route == "config":
             hits += search_files(needle, "code", top, es)[:5]
         if route == "code" and not hits and not qfilters.get("exts"):
@@ -325,5 +332,9 @@ def smart(q, pid, es, vs, rank, overview, search_files, git_results, db, fast_ra
         return hits[:12] + projects[:3]
     if not focus or "similar" in q.lower():
         return projects
-    extra = search_files(focus, "docs", pid, es)[:2] + search_files(focus, "code", pid, es)[:2]
-    return projects[:3] + extra + projects[3:]
+    docs = search_files(focus, "docs", pid, es, ask=q)
+    code = search_files(focus, "code", pid, es, ask=q)
+    # A sentence describing behaviour is usually about code, unless it asks for projects.
+    if len(q.split()) > 4 and suits(q) and not re.search(r"(?i)\b(projects?|repos?|repositor(y|ies))\b", q):
+        return projects[:2] + code[:5] + docs[:3] + projects[2:]
+    return projects[:3] + docs[:2] + code[:2] + projects[3:]

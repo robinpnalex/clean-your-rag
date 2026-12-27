@@ -1,5 +1,6 @@
 """Self-contained end-to-end tests using temporary synthetic Git repositories."""
 
+import gzip
 import hashlib
 import json
 import os
@@ -13,20 +14,24 @@ from unittest.mock import patch
 import numpy as np
 
 import app as app_mod
+import build
 import classify
 import config
 import features
 import library
 import mcp_server
+import meaning
 import refresh
+import vectors
 import wiki
 
 
-def _fake_embed(texts):
+def _fake_embed(texts, **_):
     """Deterministic unit-normalized bag-of-words vectors for repeatable offline ranking."""
     dim = 128
     out = []
     for text in texts:
+        text = text.split("Query: ")[-1]
         vec = np.zeros(dim, dtype="float32")
         for tok in re.findall(r"[a-z0-9_]+", text.lower()):
             h = int(hashlib.blake2b(tok.encode(), digest_size=4).hexdigest(), 16)
@@ -194,12 +199,19 @@ team_orgs = ["acme-lab"]
         with (
             patch("build.embed", side_effect=_fake_embed),
             patch("core.embed", side_effect=_fake_embed),
+            patch("vectors.embed", side_effect=_fake_embed),
             patch("wiki.ollama", side_effect=_fake_ollama),
         ):
             refresh.main([])
             library.generate()
             wiki.main()
+            vectors.main()
 
+        # Questions are embedded by meaning.py. Never reach a real Ollama from the tests.
+        fake = patch("meaning.embed", side_effect=_fake_embed)
+        fake.start()
+        cls.addClassCleanup(fake.stop)
+        meaning.load()
         app_mod.app.testing = True
         cls.c = app_mod.app.test_client()
         cls.catalog = cls.c.get("/catalog").get_json()
@@ -238,6 +250,45 @@ team_orgs = ["acme-lab"]
             hit = self.search(q, mode="code")["hits"][0]
             self.assertEqual(self.es[hit["id"]]["name"], "quadruped_rl")
             self.assertIn(q, hit["text"])
+
+    def test_search_by_meaning(self):
+        q = "sum weights to aggregate the updates"
+        with app_mod.app.app_context():
+            (cid, _), *_ = meaning.nearest(q, "code")
+            body = app_mod.db().execute("select body from chunks where id=?", (cid,)).fetchone()[0]
+        self.assertIn("aggregate_updates", body)
+        self.assertIn("simulate.py", [h.get("path") for h in self.search(q, mode="code")["hits"][:2]])
+        pid = next(i for i, e in self.es.items() if e["name"] == "quadruped_rl")
+        self.assertEqual(set(self.search(q, mode="code", project=pid)["ids"]) - {pid}, set())
+        # Exact names never need the model, and words still work without it.
+        with patch("meaning.embed", side_effect=AssertionError("embed should not be called")):
+            self.assertTrue(self.search("class PPO", mode="code")["hits"])
+            self.assertTrue(self.search("compute_observations", mode="code")["hits"])
+        with patch("meaning.embed", side_effect=OSError("offline")):
+            self.assertTrue(self.search("aggregate updates weights offline", mode="code")["hits"])
+
+    def test_vectors_are_reused(self):
+        with patch("vectors.embed", side_effect=AssertionError("nothing changed")):
+            vectors.main()
+        table = np.load(vectors.files()[1])
+        self.assertEqual(len(table), len(list(vectors.passages())))
+
+    def test_compression(self):
+        plain = self.c.get("/catalog")
+        small = self.c.get("/catalog", headers={"Accept-Encoding": "gzip"})
+        self.assertNotIn("Content-Encoding", plain.headers)
+        self.assertEqual(gzip.decompress(small.data), plain.data)
+        with self.c.get("/explorer.js", headers={"Accept-Encoding": "gzip"}) as script:
+            self.assertEqual(script.headers["Content-Encoding"], "gzip")
+            tag = script.headers["ETag"]
+        with self.c.get("/explorer.js", headers={"If-None-Match": tag}) as again:
+            self.assertEqual((again.status_code, again.data), (304, b""))
+
+    def test_chunks_with_bare_carriage_returns(self):
+        body = "".join(f"def f{i}():\n    # note\r\r\n    return {i}\r\n\n" for i in range(60))
+        found = [(part, text) for part, _, _, text in build.chunks(body, path="a.py") if part]
+        self.assertEqual([part for part, _ in found], [f"f{i}" for i in range(60)])
+        self.assertTrue(all(f"def {part}()" in text for part, text in found))
 
     def test_redaction_and_exclusion(self):
         # Secret values inside tracked files are redacted; secret-named files are excluded.

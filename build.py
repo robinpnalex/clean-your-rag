@@ -96,7 +96,8 @@ def _node_start(node):
 def _python_chunks(lines, text):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)
-        tree = ast.parse(text)
+        # ast counts a bare \r as a line break, but lines is split on \n only
+        tree = ast.parse(re.sub(r"\r(?!\n)", " ", text))
     if len(lines) <= 58 and len(text) <= 1450:
         tops = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
         scope = ""

@@ -9,6 +9,8 @@ Environment=OPENBLAS_NUM_THREADS=1
 Restart=on-failure
 RestartSec=5
 UMask=0077
+# Swapped-out vectors or model weights make a search take minutes
+MemorySwapMax=0
 
 [Install]
 WantedBy=default.target

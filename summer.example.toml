@@ -41,6 +41,13 @@ embed_num_gpu = 0
 embed_num_thread = 5
 embed_num_ctx = 2048
 
+# Used by vectors.py to embed code and docs. -1 lets Ollama use a GPU if there is one.
+index_num_gpu = -1
+# Optional separate Ollama for this work, so search stays fast while it runs (defaults to embed_url).
+index_url = ""
+# Dimensions kept per vector. Set to 0 for models that do not support shortened embeddings.
+vector_dims = 512
+
 answer_url = "http://127.0.0.1:11434"
 answer_model = "gemma4:e4b"
 answer_num_ctx = 4096

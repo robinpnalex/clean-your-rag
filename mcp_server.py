@@ -414,6 +414,7 @@ def handle_message(msg):
 
 
 def main():
+    app_mod.WAIT_FOR_MEANING = True
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
