@@ -120,6 +120,11 @@ class Config:
     gpu_index: int = -1
     gpu_min_free_mb: int = 5600
     gpu_name: str = "GPU"
+    research: bool = True
+    research_url: str = ""
+    research_model: str = ""
+    research_num_ctx: int = 16384
+    research_gpu_index: int = -1
 
     # Server
     host: str = "127.0.0.1"
@@ -160,6 +165,7 @@ class Config:
             "assistant": self.assistant,
             "examples": self.examples,
             "prefixes": self.prefixes,
+            "research": self.research,
         }
 
 
@@ -231,6 +237,11 @@ def load(path=None) -> Config:
     cfg.gpu_index = int(models.get("gpu_index", cfg.gpu_index))
     cfg.gpu_min_free_mb = int(models.get("gpu_min_free_mb", cfg.gpu_min_free_mb))
     cfg.gpu_name = models.get("gpu_name", cfg.gpu_name)
+    cfg.research = bool(models.get("research", cfg.research))
+    cfg.research_url = (models.get("research_url") or cfg.answer_url).rstrip("/")
+    cfg.research_model = models.get("research_model") or cfg.answer_model
+    cfg.research_num_ctx = int(models.get("research_num_ctx", cfg.research_num_ctx))
+    cfg.research_gpu_index = int(models.get("research_gpu_index", cfg.gpu_index))
 
     cfg.host = os.environ.get("SUMMER_HOST") or server.get("host", cfg.host)
     cfg.port = int(os.environ.get("SUMMER_PORT") or server.get("port", cfg.port))

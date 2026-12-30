@@ -58,6 +58,16 @@ gpu_index = -1
 gpu_min_free_mb = 5600
 gpu_name = "GPU"
 
+# Deep research: up to three agents read files at once, then write a longer answer. Set to false to hide it.
+research = true
+# Optional separate Ollama or model (default to answer_url and answer_model). The model must support tools.
+research_url = ""
+research_model = ""
+# Context per agent. Use at least 8192.
+research_num_ctx = 16384
+# GPU to check before starting, if research_url uses a different one (defaults to gpu_index).
+# research_gpu_index = 1
+
 [server]
 host = "127.0.0.1"
 port = 8765

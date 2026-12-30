@@ -82,7 +82,9 @@ def _make_repo(root: Path, files: dict[str, str], author="Alice", message="Initi
     run("commit", "-m", message)
 
 
-class ExplorerTest(unittest.TestCase):
+class IndexTest(unittest.TestCase):
+    """Builds an index of three small repositories."""
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -232,6 +234,8 @@ team_orgs = ["acme-lab"]
         self.assertEqual(r.status_code, 200)
         return r.get_json()
 
+
+class ExplorerTest(IndexTest):
     def test_catalog_and_ui_config(self):
         self.assertEqual(len(self.es), 3)
         self.assertEqual(self.catalog["ui"]["team"], "Acme")

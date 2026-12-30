@@ -526,6 +526,10 @@ kbd {
 #suggest kbd {
   margin-left: auto;
 }
+#suggest .time {
+  flex: 1 0 auto;
+  font-family: inherit;
+}
 
 /* Overview */
 #hero {
@@ -1024,6 +1028,165 @@ button.cite:hover {
 }
 .source .path {
   min-width: 0;
+}
+
+/* Deep research */
+.deeper {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.deeper svg {
+  width: 17px;
+  height: 17px;
+}
+.reply .deeper {
+  margin-top: 14px;
+}
+.running .top {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.running .top > small {
+  font-variant-numeric: tabular-nums;
+}
+.running .top .action {
+  min-height: 38px;
+  margin: 0;
+  padding: 4px 14px;
+}
+.running .trail {
+  margin-top: 6px;
+}
+.deep .action + .sourcelist {
+  margin-top: 20px;
+}
+.trail summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  list-style: none;
+}
+.trail summary::-webkit-details-marker {
+  display: none;
+}
+.trail summary svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+.trail[open] > summary svg,
+.task[open] > summary svg {
+  transform: rotate(90deg);
+}
+.trail > summary {
+  padding: 4px 0;
+  color: var(--muted);
+  font-weight: 500;
+}
+.trail summary:hover {
+  color: var(--accent);
+}
+.trail .task > summary svg {
+  margin-top: 0.25em;
+}
+.trail .task > summary {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0 10px;
+  padding: 9px 0;
+  color: var(--ink);
+}
+.task + .task {
+  border-top: 1px solid var(--line);
+}
+.task summary b {
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.task summary i {
+  width: 8px;
+  height: 8px;
+  margin: 0.5em 0 0 2px;
+  border-radius: 50%;
+  background: var(--brand);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+.task[data-done] summary i {
+  width: 6px;
+  height: 11px;
+  margin: 0.3em 0 0 4px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  background: none;
+  transform: rotate(45deg);
+  animation: none;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+/* The current step stays on one line, so the card does not jump about. */
+.task summary small {
+  grid-column: 2;
+  display: flex;
+  gap: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.task summary small span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task summary small small {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task ul {
+  margin: 0;
+  padding: 0 0 10px 24px;
+  list-style: none;
+}
+.task li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 3px 0;
+  color: var(--sub);
+  font-size: var(--micro);
+  line-height: 1.45;
+}
+.task li > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task li small {
+  flex: 0 0 auto;
+  max-width: 45%;
+  text-align: right;
+}
+.report {
+  color: var(--ink);
+}
+.report:not(:empty) {
+  margin: 12px 0 18px;
+}
+.report.prose :is(p, li) {
+  color: inherit;
+}
+.report.prose :is(h2, h3) {
+  margin-top: 1.3em;
+  font-size: calc(var(--read) + 1px);
+}
+.report.prose :is(pre, :not(pre) > code) {
+  background: var(--page);
 }
 
 /* Commits */
@@ -1759,6 +1922,19 @@ footer {
   }
   .reply {
     padding: 16px;
+  }
+  .deep .top > small {
+    margin-left: 0;
+  }
+  .running .top > small {
+    margin-left: auto;
+  }
+  /* Folders are left out of the long source list. Opening a source shows its full path. */
+  .deep .source .path {
+    font-size: 0;
+  }
+  .deep .source .path b {
+    font-size: var(--micro);
   }
   .plaintext {
     padding: 14px;

@@ -56,6 +56,7 @@ function link(text, href, cls = '') {
 const paths = {
   search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
   spark: 'M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2v6M16 5h6',
+  deep: 'M12 3v18M5 3v3q0 6 7 6M19 3v3q0 6-7 6',
   close: 'M5 5l14 14M19 5 5 19',
   chevron: 'm9 6 6 6-6 6',
   auto: 'm12 3 9 5-9 5-9-5zM3 13l9 5 9-5',
@@ -109,19 +110,54 @@ const orders = {
 }
 const team = (e) => ['original', 'fork'].includes(e.label)
 
+async function checked(res) {
+  if (res.status === 409) throw Error('The index was just refreshed. Reload the page to see the new version.')
+  if (res.ok) return res
+  const body = await res.json().catch(() => ({}))
+  throw Error(body.error || 'Could not load this. Please try again.')
+}
 async function send(path, data) {
   const options = data && {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...data, stamp }),
   }
-  const res = await fetch('/' + path, options)
-  if (res.status === 409) throw Error('The index was just refreshed. Reload the page to see the new version.')
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    throw Error(body.error || 'Could not load this. Please try again.')
+  return (await checked(await fetch('/' + path, options))).json()
+}
+// Posts a question and passes each server-sent event to handle(name, data) as it arrives.
+// A server that answers with plain JSON instead has that returned.
+async function stream(path, query, signal, handle) {
+  await ready
+  const res = await checked(
+    await fetch('/' + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ ...query, stamp, stream: true }),
+      signal,
+    }),
+  )
+  if (!res.headers.get('content-type')?.includes('text/event-stream') || !res.body) return res.json()
+  const read = (frame) => {
+    let name = 'message'
+    const lines = []
+    for (const line of frame.split(/\r?\n/)) {
+      if (line.startsWith('event:')) name = line.slice(6).trim()
+      else if (line.startsWith('data:')) lines.push(line.slice(5).trim())
+    }
+    if (lines.length) handle(name, JSON.parse(lines.join('\n')))
   }
-  return res.json()
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  for (let done = false; !done; ) {
+    const part = await reader.read()
+    done = part.done
+    buf += decoder.decode(part.value || new Uint8Array(), { stream: !done })
+    const frames = buf.split(/\r?\n\r?\n/)
+    buf = frames.pop()
+    frames.forEach(read)
+  }
+  if (buf.trim()) read(buf)
 }
 // Answers from the server are kept until the page is reloaded, so going back is immediate.
 const cache = new Map()
@@ -172,6 +208,7 @@ let ui = {
   assistant: 'Gemma',
   examples: ['How do I run tests?', 'Recent commits', 'What changed this month?'],
   prefixes: [],
+  research: false,
 }
 const teamHeading = () => (ui.team ? 'Built by ' + ui.team : 'Team projects')
 const upstreamNote = () =>
@@ -412,7 +449,7 @@ const tidyHtml = (text) =>
     .replace(/!\[[^\]]*\](\([^)]*\)|\[[^\]]*\])/g, '')
     .replace(/\[\s*\]\([^)]*\)/g, '')
     .replace(/&(nbsp|lt|gt|quot|#39|amp);/g, (m) => entities[m])
-function markdown(source, e, path) {
+function markdown(source, e, path, clean = tidyHtml) {
   const out = el('div', 'prose')
   source
     .replace(/\r/g, '')
@@ -429,7 +466,7 @@ function markdown(source, e, path) {
             path: 'x.' + (lang === 'cpp' ? 'cpp' : lang),
           }),
         )
-      } else blocks(tidyHtml(part).split('\n'), out, e, path)
+      } else blocks(clean(part).split('\n'), out, e, path)
     })
   return out
 }
@@ -993,8 +1030,9 @@ async function searchPage(seq) {
   const q = params.get('q') || ''
   const mode = params.get('mode') || 'auto'
   const title = q ? '“' + clip(q, 90) + '”' : mode === 'history' ? 'Activity' : modes[mode]
-  const { main, cleared } = searchView(title, 'Searching…', null, skeleton())
-  const ask = q && params.get('ask')
+  const wants = params.get('ask')
+  const ask = q && (wants !== 'deep' || ui.research) && wants
+  const { main, cleared } = searchView(title, 'Searching…', q && !ask && deepLink(), skeleton())
   const query = {
     q,
     mode,
@@ -1028,22 +1066,42 @@ async function searchPage(seq) {
             ...(main.querySelector('.applied') ? [link('Clear filters', cleared, 'action')] : []),
           ),
     )
-  if (ask) {
+  if (ask === 'deep') main.querySelector('.pagehead').after(deepResearch(query, seq))
+  else if (ask) {
     const reply = el('section', 'reply')
     reply.setAttribute('aria-live', 'polite')
     main.querySelector('.pagehead').after(reply)
     askGemma(reply, query, seq)
   }
 }
-function renderAnswer(node, answer, hits) {
+// Text with references such as [1] or [1, 3] turned into buttons that open the source.
+function withCites(text, hits, rest) {
   const frag = document.createDocumentFragment()
-  answer.split(/(\[\d+(?:\s*,\s*\d+)*\])/).forEach((part, i) => {
+  text.split(/(\[\d+(?:\s*,\s*\d+)*\])/).forEach((part, i) => {
     const refs = i % 2 ? part.match(/\d+/g).map(Number) : []
     if (refs.length && refs.every((n) => hits[n - 1]))
       frag.append(...refs.map((n) => cite(n, byId.get(hits[n - 1].id), hits[n - 1])))
-    else frag.append(inline(part))
+    else frag.append(rest(part))
   })
-  node.replaceChildren(frag)
+  return frag
+}
+const renderAnswer = (node, answer, hits) => node.replaceChildren(withCites(answer, hits, inline))
+// The clock on a card that is waiting for the model. Leaving the page ends the request.
+function stopwatch(controller, seq) {
+  const clock = el('small')
+  clock.setAttribute('aria-hidden', 'true')
+  const began = Date.now()
+  const tick = () => {
+    const s = Math.floor((Date.now() - began) / 1000)
+    clock.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+  }
+  tick()
+  const timer = setInterval(() => {
+    if (seq === view) return tick()
+    clearInterval(timer)
+    controller.abort()
+  }, 1000)
+  return { clock, timer, seconds: () => (Date.now() - began) / 1000 }
 }
 async function askGemma(reply, query, seq) {
   const key = 'ask' + JSON.stringify(query)
@@ -1054,6 +1112,7 @@ async function askGemma(reply, query, seq) {
       box('top', el('h2', '', `${ui.assistant}’s answer`), el('small', '', 'Generated. Check the sources.')),
       text,
       hits.length > 0 && sourceList(hits, (h) => byId.get(h.id), true),
+      deepLink(),
     )
   }
   if (cache.has(key)) {
@@ -1063,22 +1122,8 @@ async function askGemma(reply, query, seq) {
       return
     } catch {}
   }
-  const clock = el('small')
-  clock.setAttribute('aria-hidden', 'true')
-  const began = Date.now()
-  const tick = () => {
-    const s = Math.floor((Date.now() - began) / 1000)
-    clock.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
-  }
-  tick()
   const controller = new AbortController()
-  const timer = setInterval(() => {
-    if (seq === view) tick()
-    else {
-      clearInterval(timer)
-      controller.abort()
-    }
-  }, 1000)
+  const { clock, timer } = stopwatch(controller, seq)
   const title = el('h2', '', `${ui.assistant} is reading the sources`)
   const text = el('p', 'answer')
   const note = el(
@@ -1088,71 +1133,27 @@ async function askGemma(reply, query, seq) {
   )
   reply.replaceChildren(box('top', title, clock), note)
   try {
-    await ready
-    const res = await fetch('/ask', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ ...query, stamp, stream: true }),
-      signal: controller.signal,
-    })
-    if (res.status === 409)
-      throw Error('The index was just refreshed. Reload the page to see the new version.')
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}))
-      throw Error(body.error || 'Could not load this. Please try again.')
-    }
-    if (!res.headers.get('content-type')?.includes('text/event-stream') || !res.body) {
-      const data = await res.json()
-      cache.set(key, Promise.resolve(data))
-      if (seq === view) renderDone(data.answer, data.hits)
-      return
-    }
     let answer = ''
     let hits = []
-    let sourcesEl = null
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder()
-    let buf = ''
-    const handle = (frame) => {
-      let ev = 'message'
-      const dataLines = []
-      for (const line of frame.split(/\r?\n/)) {
-        if (line.startsWith('event:')) ev = line.slice(6).trim()
-        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
-      }
-      if (!dataLines.length) return
-      const data = JSON.parse(dataLines.join('\n'))
-      if (ev === 'sources') {
+    const data = await stream('ask', query, controller.signal, (name, data) => {
+      if (seq !== view) controller.abort()
+      else if (name === 'sources') {
         hits = data.hits || []
-        if (hits.length) {
-          sourcesEl = sourceList(hits, (h) => byId.get(h.id), true)
-          reply.append(sourcesEl)
-        }
-      } else if (ev === 'token') {
+        if (hits.length) reply.append(sourceList(hits, (h) => byId.get(h.id), true))
+      } else if (name === 'token') {
         if (!answer) {
           title.textContent = `${ui.assistant}’s answer`
           note.replaceWith(text)
         }
         answer += data.text || ''
         renderAnswer(text, answer, hits)
-      } else if (ev === 'error') {
+      } else if (name === 'error') {
         throw Error(data.error || `${ui.assistant} could not answer. Search remains available.`)
       }
-    }
-    while (true) {
-      const { value, done } = await reader.read()
-      if (seq !== view) {
-        controller.abort()
-        return
-      }
-      buf += decoder.decode(value || new Uint8Array(), { stream: !done })
-      const frames = buf.split(/\r?\n\r?\n/)
-      buf = frames.pop()
-      for (const frame of frames) if (frame.trim()) handle(frame)
-      if (done) break
-    }
-    if (buf.trim()) handle(buf)
-    if (!answer) throw Error(`${ui.assistant} returned an empty response.`)
+    })
+    if (data) ({ answer, hits } = data)
+    else if (!answer) throw Error(`${ui.assistant} returned an empty response.`)
+    if (controller.signal.aborted) return
     cache.set(key, Promise.resolve({ answer, hits }))
     if (seq === view) renderDone(answer, hits)
   } catch (error) {
@@ -1165,6 +1166,175 @@ async function askGemma(reply, query, seq) {
   } finally {
     clearInterval(timer)
   }
+}
+
+// Deep research: several lines of enquiry are followed at once, then a longer answer is written.
+let research // The run in progress, stopped as soon as the page changes.
+function deepLink() {
+  if (!ui.research) return ''
+  const a = link(icon('deep'), refine({ ask: 'deep' }), 'more deeper')
+  a.append('Research this in depth')
+  return a
+}
+// Models like to write $0.2$ or $\text{clip\_param}$ even when told not to.
+const plainMath = (text) =>
+  text.replace(/\$([^$\n]+)\$/g, (all, math) =>
+    /^[\d.,e+-]+$|\\[a-z]/i.test(math)
+      ? math.replace(/\\text\{([^}]*)\}/g, '$1').replace(/\\([a-z_])/gi, '$1')
+      : all,
+  )
+function renderReport(node, answer, hits) {
+  // The answer is not HTML, so tags in it stay visible as text.
+  const out = markdown(answer, null, '', plainMath)
+  const walker = document.createTreeWalker(out, NodeFilter.SHOW_TEXT)
+  const texts = []
+  while (walker.nextNode()) texts.push(walker.currentNode)
+  for (const text of texts)
+    if (!text.parentNode.closest('code, pre, a')) text.replaceWith(withCites(text.data, hits, String))
+  // Leave finished paragraphs alone, so sources can be opened while the rest is being written.
+  const next = [...out.childNodes]
+  let same = 0
+  while (same < next.length && node.childNodes[same]?.isEqualNode(next[same])) same++
+  while (node.childNodes.length > same) node.lastChild.remove()
+  node.append(...next.slice(same))
+}
+function duration(seconds) {
+  const s = Math.round(seconds)
+  return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min' + (s % 60 ? ' ' + (s % 60) + ' s' : '')
+}
+// Returns the card at once and fills it in as the research goes on.
+function deepResearch(query, seq) {
+  const key = 'deep' + JSON.stringify(query)
+  if (cache.has(key)) return cache.get(key)
+  const controller = (research = new AbortController())
+  const { clock, timer, seconds } = stopwatch(controller, seq)
+  const title = el('h2', '', 'Planning the research')
+  title.tabIndex = -1
+  title.setAttribute('aria-live', 'polite')
+  const stop = btn('Stop', () => {
+    controller.abort()
+    finish('Research stopped', answer && 'The answer is unfinished.', 'Start again')
+    cache.set(key, card)
+  })
+  const top = box('top', title, clock, stop)
+  const note = el('p', 'note', 'This usually takes a few minutes. Keep this page open.')
+  const checks = el('span')
+  const summary = el('summary', '', checks, icon('chevron'))
+  const trail = el('details', 'trail', summary)
+  trail.open = summary.hidden = true
+  const text = box('prose report')
+  const card = el('section', 'reply deep running', top, note, trail, text)
+  const tasks = []
+  const steps = new Map()
+  let answer = ''
+  let hits = []
+  let done
+
+  const fold = () => {
+    checks.textContent = 'Checked ' + plural(done?.steps ?? steps.size, 'thing')
+    if (!summary.hidden) return
+    note.remove()
+    const focused = trail.contains(document.activeElement)
+    for (const { row } of tasks) row.open = row.dataset.done = true
+    summary.hidden = trail.open = false
+    if (!steps.size) trail.remove()
+    else if (focused) summary.focus()
+  }
+  const finish = (heading, problem, retry) => {
+    clearInterval(timer)
+    const focused = document.activeElement === stop
+    fold()
+    checks.textContent += ' in ' + duration(done?.seconds ?? seconds())
+    title.textContent = heading
+    card.classList.remove('running')
+    top.replaceChildren(title, answer && !retry ? el('small', '', 'Generated. Check the sources.') : '')
+    const again =
+      retry &&
+      btn(retry, () => {
+        cache.delete(key)
+        const next = deepResearch(query, view)
+        card.replaceWith(next)
+        next.querySelector('.action').focus()
+      })
+    if (!answer) text.remove()
+    if (problem) card.append(el('p', 'note', problem))
+    if (again) card.append(again)
+    if (answer && hits.length) card.append(sourceList(hits, (h) => byId.get(h.id), true))
+    if (focused) (again || title).focus({ preventScroll: true })
+  }
+  const on = {
+    plan(data) {
+      title.textContent = 'Looking into ' + plural(data.tasks.length, 'question')
+      for (const question of data.tasks) {
+        const now = el('small', '', 'Getting started')
+        const list = el('ul')
+        const row = el(
+          'details',
+          'task',
+          el('summary', '', el('i'), el('b', '', question), icon('chevron'), now),
+          list,
+        )
+        tasks.push({ row, now, list })
+        trail.append(row)
+      }
+    },
+    step({ task, id, label, state, found }) {
+      if (!tasks[task]) return
+      const { now, list } = tasks[task]
+      const name = task + ':' + id
+      if (!steps.has(name)) {
+        const item = el('li', '', el('span', '', label))
+        steps.set(name, item)
+        list.append(item)
+      }
+      const item = steps.get(name)
+      const result = found || (state === 'failed' && 'Failed')
+      if (result && item.childElementCount < 2) item.append(el('small', '', result))
+      now.replaceChildren(...[...item.childNodes].map((part) => part.cloneNode(true)))
+    },
+    task({ task }) {
+      if (!tasks[task]) return
+      const { row, now, list } = tasks[task]
+      row.dataset.done = true
+      now.textContent = 'Done, ' + plural(list.childElementCount, 'step')
+    },
+    writing() {
+      title.textContent = 'Writing the answer'
+      fold()
+    },
+    sources(data) {
+      hits = data.hits || []
+    },
+    token(data) {
+      if (!answer) on.writing()
+      answer += data.text || ''
+      renderReport(text, answer, hits)
+    },
+    done(data) {
+      done = data
+    },
+    error(data) {
+      throw Error(data.error || 'The research could not be finished.')
+    },
+  }
+  stream('research', query, controller.signal, (name, data) => {
+    if (!controller.signal.aborted) on[name]?.(data)
+  })
+    .then(() => {
+      if (!done) throw Error('The connection was lost.')
+      if (!answer) throw Error(`${ui.assistant} returned an empty response.`)
+      if (controller.signal.aborted) return
+      finish('Deep research findings')
+      cache.set(key, card)
+    })
+    .catch((error) => {
+      if (controller.signal.aborted) return
+      // Browsers word network errors in their own way, so only show messages written for people.
+      const reason = error.name === 'Error' ? error.message : 'The connection was lost.'
+      if (answer) finish('Deep research findings', 'The answer was cut short. ' + reason, 'Try again')
+      else finish('No answer this time', reason, 'Try again')
+    })
+  return card
 }
 function sourceList(sources, owner, named) {
   return box(
@@ -1659,6 +1829,13 @@ function suggest() {
     group(scopeId() ? 'In ' + byId.get(scopeId()).title : 'Search')
     option(searchHref(q), 'search', el('span', '', 'Search for ', el('b', '', q)), el('kbd', '', 'Enter'))
     option(searchHref(q, { ask: 1 }), 'spark', el('span', '', `Ask ${ui.assistant} `, el('b', '', q)))
+    if (ui.research)
+      option(
+        searchHref(q, { ask: 'deep' }),
+        'deep',
+        el('span', '', 'Deep research ', el('b', '', q)),
+        el('small', 'time', 'a few minutes'),
+      )
   } else if (!scopeId()) {
     const recent = (store.get('summer.recent') || '')
       .split(',')
@@ -1783,6 +1960,7 @@ function terrain() {
 
 async function render() {
   const seq = ++view
+  research?.abort()
   if ($('dialog').open) $('dialog').close()
   const host = $('content')
   const moved = leaving || host.contains(document.activeElement)

@@ -102,6 +102,7 @@ TOOLS = [
             "properties": {
                 "project": {"type": "string", "description": "Project id, 16-char uid, or exact repository name."},
                 "path": {"type": "string", "description": "Repository-relative file path."},
+                "start_line": {"type": "integer", "minimum": 1, "default": 1},
                 "max_chunks": {"type": "integer", "minimum": 1, "maximum": 40, "default": 12},
             },
             "required": ["project", "path"],
@@ -346,8 +347,8 @@ def call_tool(name, args):
             rows = (
                 app_mod.db()
                 .execute(
-                    "select part,start,end,body from files f join chunks c on f.hash=c.hash where f.project=? and f.path=? order by c.id limit ?",
-                    (pid, path, max_chunks + 1),
+                    "select part,start,end,body from files f join chunks c on f.hash=c.hash where f.project=? and f.path=? and c.end>=? order by c.id limit ?",
+                    (pid, path, int(args.get("start_line") or 1), max_chunks + 1),
                 )
                 .fetchall()
             )
